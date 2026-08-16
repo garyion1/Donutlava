@@ -1,111 +1,102 @@
 # Donut Lava
 
-A full-featured Discord bot built with [discord.js](https://discord.js.org/) v14: a private-channel ticket
-system, moderation tools, welcome/leave messages, auto-role, a leveling system, and utility/fun commands.
+A Discord bot built with [discord.js](https://discord.js.org/) v14, using classic **prefix commands**
+(default prefix `,`) — no slash-command registration needed. Includes a button-driven ticket system with
+**Buy / Sell / Support** options, moderation, welcome/leave messages, auto-role, a leveling system, and
+utility/fun commands.
+
+Everything lives in a single `index.js`. Settings and ticket/warning/XP data persist in local JSON files
+under `data/` (created automatically, git-ignored).
 
 ## Features
 
-- **Ticket system** — a button-driven support panel that opens a private channel per user, with claim/close
-  buttons, per-ticket add/remove, auto-generated transcripts, and logging.
-- **Moderation** — `/ban`, `/kick`, `/timeout`, `/unban`, `/warn`, `/warnings`, `/clear`.
+- **Ticket system** — a panel with **Buy**, **Sell**, and **Support** buttons. Each opens a private channel
+  for that user (them + the support role + the bot), with Claim/Close buttons, `,ticketadd`/`,ticketremove`,
+  auto-generated transcripts, and open/close logging.
+- **Moderation** — `,ban`, `,kick`, `,timeout`, `,unban`, `,warn`, `,warnings`, `,clear`.
 - **Welcome/leave messages** and **auto-role** on join.
 - **Message-delete logging** to a configurable log channel.
-- **Leveling system** — XP from chatting, `/rank`, `/leaderboard`.
-- **Utility** — `/ping`, `/userinfo`, `/serverinfo`, `/avatar`, `/help`.
-- **Fun** — `/8ball`, `/coinflip`, `/dice`.
-
-All settings are per-server and stored locally in `data/*.json` (no external database needed).
+- **Leveling system** — XP from chatting, `,rank`, `,leaderboard`.
+- **Utility** — `,ping`, `,userinfo`, `,serverinfo`, `,avatar`, `,help`.
+- **Fun** — `,8ball`, `,coinflip`, `,dice`.
 
 ## 1. Create the Discord application
 
 1. Go to the [Discord Developer Portal](https://discord.com/developers/applications) and create a new
    application, then add a **Bot** to it.
 2. Under **Bot**, enable these **Privileged Gateway Intents**:
-   - `SERVER MEMBERS INTENT` (needed for welcome/leave and auto-role)
-   - `MESSAGE CONTENT INTENT` (needed for the leveling system and message logging)
-3. Copy the **Bot Token** (under Bot) and the **Application (Client) ID** (under General Information).
-   Keep these secret — never paste your token in chat, a screenshot, or a public repo.
-4. Invite the bot to your server using this URL template (replace `YOUR_CLIENT_ID`):
+   - `SERVER MEMBERS INTENT` (welcome/leave, auto-role)
+   - `MESSAGE CONTENT INTENT` (required — prefix commands and leveling read message text)
+3. Copy the **Bot Token** (under Bot). Keep it secret — never paste it in chat, a screenshot, or a
+   repository. If a token has ever been shared anywhere outside your own `.env` file, reset it immediately
+   from that same page.
+4. Invite the bot to your server using this URL template (replace `YOUR_CLIENT_ID` with the Application ID
+   from General Information):
 
    ```
-   https://discord.com/api/oauth2/authorize?client_id=YOUR_CLIENT_ID&permissions=1099780067382&scope=bot%20applications.commands
+   https://discord.com/api/oauth2/authorize?client_id=YOUR_CLIENT_ID&permissions=1099780067382&scope=bot
    ```
 
-   That permission set covers everything the bot uses: managing channels/roles, moderation, and messaging.
-
-## 2. Configure the bot
+## 2. Configure
 
 ```bash
 cp .env.example .env
 ```
 
-Edit `.env`:
+Edit `.env` and fill in your own token:
 
 ```
 DISCORD_TOKEN=your-bot-token-here
-CLIENT_ID=your-application-client-id
-GUILD_ID=your-test-server-id   # optional — instant command updates on one server; leave blank for global
+PREFIX=,
 ```
 
-`.env` is already git-ignored, so your token never gets committed.
+`.env` is git-ignored — it never gets committed. The ticket-related variables (`TICKET_CATEGORY_ID`,
+`SUPPORT_ROLE_ID`, etc.) are optional there; you can instead set them at runtime with `,ticketsetup` (see
+below), which is usually easier since it lets you pick channels/roles by mention instead of copying IDs.
 
-## 3. Install, deploy commands, and run
+## 3. Install and run
 
 ```bash
 npm install
-npm run deploy   # registers the slash commands with Discord
-npm start        # logs the bot in
+npm start
 ```
 
-If `GUILD_ID` is set, commands appear instantly in that server. Without it, commands register globally,
-which can take up to an hour to propagate everywhere.
+No command deployment step is needed — prefix commands work as soon as the bot logs in.
 
 ## 4. Set up the ticket system
 
-In your server, run (as an admin, with **Manage Server** permission):
+In your server, as an admin (**Manage Server** permission):
 
 ```
-/ticket-setup category <category>        # the category new ticket channels are created under
-/ticket-setup support-role <role>         # role that can see, claim, and manage tickets
-/ticket-setup log-channel <channel>       # optional: logs ticket open/close events
-/ticket-setup transcript-channel <channel> # optional: receives a .txt transcript when a ticket closes
-/ticket-panel                             # posts the "Open Ticket" button in the current channel
+,ticketsetup category <categoryId>        # category new ticket channels are created under
+,ticketsetup role @role                    # role that can see, claim, and manage tickets
+,ticketsetup log #channel                  # optional: logs ticket open/close events
+,ticketsetup transcript #channel           # optional: receives a .txt transcript when a ticket closes
+,ticketpanel                               # posts the Buy / Sell / Support panel in the current channel
 ```
 
-Users click **Open Ticket** to get a private channel with them, the support role, and the bot. Staff can
-**Claim** it or **Close** it (which saves a transcript and deletes the channel after a few seconds). Anyone
-can also use `/ticket close`, `/ticket add <user>`, and `/ticket remove <user>` from inside a ticket channel.
+Categories can't be `@mentioned` in Discord, so `,ticketsetup category` needs the category's ID (right-click
+it in Discord with Developer Mode enabled → **Copy Channel ID**).
+
+Users click **Buy**, **Sell**, or **Support** to get a private channel with them, the support role, and the
+bot. Staff can **Claim** it or **Close** it (saves a transcript, then deletes the channel after a few
+seconds). Anyone can also use `,ticketclose`, `,ticketadd @user`, and `,ticketremove @user` from inside a
+ticket channel.
 
 ## Other setup commands
 
 ```
-/setup welcome-channel <channel>
-/setup leave-channel <channel>
-/setup log-channel <channel>
-/setup auto-role <role>
+,setwelcome #channel
+,setleave #channel
+,setlog #channel
+,setautorole @role
 ```
 
-## Project structure
-
-```
-src/
-  index.js              entry point — logs in and wires up commands/events
-  deploy-commands.js    registers slash commands with Discord
-  config.js             loads .env
-  database/store.js     lightweight JSON-file persistence
-  handlers/              command/event auto-loaders + ticket logic
-  events/                Discord.js event listeners
-  commands/
-    admin/                server configuration + ticket panel
-    tickets/                /ticket add|remove|close
-    moderation/           ban, kick, timeout, warn, clear, ...
-    utility/               ping, userinfo, serverinfo, rank, help, ...
-    fun/                   8ball, coinflip, dice
-```
+Run `,help` in Discord any time for the full, live command list.
 
 ## Notes
 
-- Data files under `data/` are created automatically and are git-ignored — they hold per-server settings,
-  open/closed tickets, warnings, and XP. Back them up if you care about that history.
-- To add a new slash command, drop a file exporting `{ data, execute }` into the matching `src/commands/*`
-  folder and re-run `npm run deploy`.
+- Data files under `data/` hold per-server settings, open/closed tickets, warnings, and XP — back them up if
+  you care about that history.
+- All commands are registered in `index.js` via the small `cmd(name, handler, meta)` helper near the top of
+  the file — add a new one there and restart the bot.

@@ -2,11 +2,10 @@
   "name": "donutlava-bot",
   "version": "1.0.0",
   "description": "Donut Lava — a full-featured Discord bot with a ticket system, moderation, leveling, and more.",
-  "main": "src/index.js",
+  "main": "index.js",
   "private": true,
   "scripts": {
-    "start": "node src/index.js",
-    "deploy": "node src/deploy-commands.js"
+    "start": "node index.js"
   },
   "engines": {
     "node": ">=18.0.0"
