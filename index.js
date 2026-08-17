@@ -1216,7 +1216,7 @@ cmd('staffrating', async (message, args) => {
 
 client.once('ready', () => {
   console.log(`✅ Logged in as ${client.user.tag}`);
-  client.user.setPresence({ status: 'dnd', activities: [{ name: `${PREFIX}help`, type: ActivityType.Watching }] });
+  client.user.setPresence({ status: 'dnd', activities: [{ name: 'donutlava', type: ActivityType.Watching }] });
 });
 
 client.on('interactionCreate', async (interaction) => {
