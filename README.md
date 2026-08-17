@@ -2,23 +2,29 @@
 
 A Discord bot built with [discord.js](https://discord.js.org/) v14, using classic **prefix commands**
 (default prefix `,`) — no slash-command registration needed. Includes a button-driven ticket system with
-**Buy / Sell / Support** options, moderation, welcome/leave messages, auto-role, a leveling system, and
-utility/fun commands.
+**Buy / Sell / Support** options, moderation, an economy system, welcome/leave messages, auto-role, a
+leveling system, and a big batch of utility/fun commands. The bot's status shows as **Do Not Disturb**.
+Run `,help` in Discord any time for the full, live, ~65-command list.
 
-Everything lives in a single `index.js`. Settings and ticket/warning/XP data persist in local JSON files
-under `data/` (created automatically, git-ignored).
+Everything lives in a single `index.js`. Settings and ticket/warning/XP/economy data persist in local JSON
+files under `data/` (created automatically, git-ignored).
 
 ## Features
 
-- **Ticket system** — a panel with **Buy**, **Sell**, and **Support** buttons. Each opens a private channel
-  for that user (them + the support role + the bot), with Claim/Close buttons, `,ticketadd`/`,ticketremove`,
-  auto-generated transcripts, and open/close logging.
-- **Moderation** — `,ban`, `,kick`, `,timeout`, `,unban`, `,warn`, `,warnings`, `,clear`.
+- **Ticket system** — a panel with **Buy**, **Sell**, and **Support** buttons. Each opens a private,
+  color-coded channel for that user (them + the support role + the bot), with **Claim** (renames the
+  channel to include the claimer), **Close** (auto-transcript + log), and **Call Staff** (rate-limited
+  re-ping) buttons, `,ticketpriority`, `,ticketstats`, a post-close 1–5 star rating DM, and `,staffrating`.
+- **Economy** — `,balance`, `,daily`, `,work`, `,pay`, `,richest`.
+- **Moderation** — `,ban`, `,kick`, `,timeout`, `,unban`, `,warn`, `,warnings`, `,clear`, `,slowmode`,
+  `,lock`/`,unlock`, `,nick`, `,softban`, `,roleadd`/`,roleremove`.
 - **Welcome/leave messages** and **auto-role** on join.
-- **Message-delete logging** to a configurable log channel.
+- **Message-delete logging** to a configurable log channel, plus `,snipe`.
 - **Leveling system** — XP from chatting, `,rank`, `,leaderboard`.
-- **Utility** — `,ping`, `,userinfo`, `,serverinfo`, `,avatar`, `,help`.
-- **Fun** — `,8ball`, `,coinflip`, `,dice`.
+- **Utility** — `,ping`, `,userinfo`, `,serverinfo`, `,avatar`, `,afk`, `,poll`, `,suggest`, `,remindme`,
+  `,invite`, `,uptime`, `,botinfo`, `,help`.
+- **Fun** — `,8ball`, `,coinflip`, `,dice`, `,rps`, `,slap`, `,hug`, `,pat`, `,ship`, `,rate`, `,reverse`,
+  `,mock`, `,choose`, `,joke`, `,fact`.
 
 ## 1. Create the Discord application
 

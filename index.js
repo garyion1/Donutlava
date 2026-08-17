@@ -20,6 +20,10 @@ const PREFIX = process.env.PREFIX || ',';
 const COLOR = 0xff7a00;
 const MAX_TIMEOUT = 28 * 24 * 60 * 60 * 1000;
 const LEVEL_COOLDOWN_MS = 60000;
+const DAILY_COOLDOWN_MS = 86400000;
+const WORK_COOLDOWN_MS = 3600000;
+const TICKET_CALL_COOLDOWN_MS = 60000;
+const MAX_REMINDER_MS = 30 * 24 * 60 * 60 * 1000;
 
 if (!TOKEN) {
   console.error('Missing DISCORD_TOKEN in .env. Copy .env.example to .env and fill it in.');
@@ -158,6 +162,60 @@ function addXp(current, gained) {
   return { xp, level, leveledUp };
 }
 
+function getEconomy(guildId, userId) {
+  const all = loadJSON('economy');
+  return (all[guildId] && all[guildId][userId]) || { balance: 0, lastDaily: 0, lastWork: 0 };
+}
+
+function setEconomy(guildId, userId, data) {
+  const all = loadJSON('economy');
+  all[guildId] = all[guildId] || {};
+  all[guildId][userId] = data;
+  saveJSON('economy', all);
+}
+
+function getRichest(guildId, limit = 10) {
+  const all = loadJSON('economy');
+  const guildData = all[guildId] || {};
+  return Object.entries(guildData)
+    .map(([userId, data]) => ({ userId, ...data }))
+    .sort((a, b) => b.balance - a.balance)
+    .slice(0, limit);
+}
+
+function addPendingRating(messageId, data) {
+  const all = loadJSON('ratings');
+  all.pending = all.pending || {};
+  all.pending[messageId] = data;
+  saveJSON('ratings', all);
+}
+
+function popPendingRating(messageId) {
+  const all = loadJSON('ratings');
+  all.pending = all.pending || {};
+  const data = all.pending[messageId];
+  if (!data) return null;
+  delete all.pending[messageId];
+  saveJSON('ratings', all);
+  return data;
+}
+
+function addRatingResult(staffId, value) {
+  const all = loadJSON('ratings');
+  all.history = all.history || {};
+  all.history[staffId] = all.history[staffId] || [];
+  all.history[staffId].push(value);
+  saveJSON('ratings', all);
+}
+
+function getStaffRating(staffId) {
+  const all = loadJSON('ratings');
+  const list = (all.history && all.history[staffId]) || [];
+  if (!list.length) return { count: 0, average: 0 };
+  const average = list.reduce((a, b) => a + b, 0) / list.length;
+  return { count: list.length, average };
+}
+
 // ---------- embeds ----------
 
 function baseEmbed() {
@@ -203,7 +261,7 @@ function formatDuration(ms) {
   for (const [label, size] of units) {
     if (ms >= size) return `${Math.floor(ms / size)}${label}`;
   }
-  return `${ms}ms`;
+  return `${Math.max(0, Math.floor(ms))}ms`;
 }
 
 async function buildTranscript(channel) {
@@ -242,6 +300,24 @@ async function resolveMember(message, arg) {
   if (!id) return null;
   return message.guild.members.fetch(id).catch(() => null);
 }
+function slugify(str) {
+  return (str || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20) || 'staff';
+}
+function chunkLines(lines, maxLen = 1000) {
+  const chunks = [];
+  let current = '';
+  for (const line of lines) {
+    const candidate = current ? `${current}\n${line}` : line;
+    if (candidate.length > maxLen && current) {
+      chunks.push(current);
+      current = line;
+    } else {
+      current = candidate;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
 
 // ---------- client ----------
 
@@ -255,12 +331,22 @@ const client = new Client({
   partials: [Partials.Channel],
 });
 
+const afkUsers = new Map();
+const snipes = new Map();
+const creatingTickets = new Set();
+
 // ---------- ticket system ----------
 
 const TICKET_TYPES = {
-  ticket_buy: { label: 'Buy', emoji: '🛒', slug: 'buy' },
-  ticket_sell: { label: 'Sell', emoji: '💰', slug: 'sell' },
-  ticket_support: { label: 'Support', emoji: '🛠️', slug: 'support' },
+  ticket_buy: { label: 'Buy', emoji: '🛒', slug: 'buy', color: 0x57f287 },
+  ticket_sell: { label: 'Sell', emoji: '💰', slug: 'sell', color: 0x5865f2 },
+  ticket_support: { label: 'Support', emoji: '🛠️', slug: 'support', color: 0xff7a00 },
+};
+
+const PRIORITY_INFO = {
+  low: { emoji: '🟢', label: 'Low' },
+  standard: { emoji: '🟡', label: 'Standard' },
+  high: { emoji: '🔴', label: 'High' },
 };
 
 function ticketPanelRow() {
@@ -280,7 +366,25 @@ function ticketControlRow(claimed) {
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(claimed),
     new ButtonBuilder().setCustomId('ticket_close').setLabel('Close').setEmoji('🔒').setStyle(ButtonStyle.Danger),
+    new ButtonBuilder().setCustomId('ticket_call').setLabel('Call Staff').setEmoji('🔔').setStyle(ButtonStyle.Secondary),
   );
+}
+
+function buildTicketEmbed(ticket) {
+  const typeInfo = TICKET_TYPES[ticket.typeKey] || { emoji: '🎫', label: ticket.type, color: COLOR };
+  const priorityInfo = PRIORITY_INFO[ticket.priority] || PRIORITY_INFO.standard;
+  return baseEmbed()
+    .setColor(typeInfo.color)
+    .setTitle(`${typeInfo.emoji} ${typeInfo.label} Ticket #${ticket.number}`)
+    .setDescription(
+      `Thanks for reaching out about **${typeInfo.label.toLowerCase()}**. Support will be with you shortly.\n\nPlease describe what you need in as much detail as possible.`,
+    )
+    .addFields(
+      { name: 'Type', value: typeInfo.label, inline: true },
+      { name: 'Priority', value: `${priorityInfo.emoji} ${priorityInfo.label}`, inline: true },
+      { name: 'Status', value: ticket.claimedBy ? `🙋 Claimed by <@${ticket.claimedBy}>` : '🟢 Unclaimed', inline: true },
+    )
+    .setFooter({ text: `Opened by ${ticket.userTag}` });
 }
 
 async function createTicket(interaction, typeKey) {
@@ -303,58 +407,72 @@ async function createTicket(interaction, typeKey) {
     });
   }
 
-  await interaction.deferReply({ ephemeral: true });
-
-  const number = nextTicketNumber(guild.id);
-  const channelName = `${typeInfo.slug}-${number.toString().padStart(4, '0')}`;
-
-  const channel = await guild.channels.create({
-    name: channelName,
-    type: ChannelType.GuildText,
-    parent: settings.ticketCategoryId,
-    topic: `Ticket owner: ${user.id} | Type: ${typeInfo.label}`,
-    permissionOverwrites: [
-      { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
-      {
-        id: user.id,
-        allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory],
-      },
-      {
-        id: settings.supportRoleId,
-        allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory],
-      },
-      {
-        id: interaction.client.user.id,
-        allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ManageChannels],
-      },
-    ],
-  });
-
-  createTicketRecord(channel.id, { guildId: guild.id, userId: user.id, type: typeInfo.label, number, claimedBy: null });
-
-  const embed = baseEmbed()
-    .setTitle(`${typeInfo.emoji} ${typeInfo.label} Ticket #${number}`)
-    .setDescription(
-      `Hey ${user}, thanks for reaching out about **${typeInfo.label.toLowerCase()}**. Support will be with you shortly.\n\nPlease describe what you need in as much detail as possible.`,
-    )
-    .setFooter({ text: `Opened by ${user.tag}` });
-
-  await channel.send({
-    content: `${user} <@&${settings.supportRoleId}>`,
-    embeds: [embed],
-    components: [ticketControlRow(false)],
-  });
-
-  if (settings.logChannelId) {
-    const logChannel = guild.channels.cache.get(settings.logChannelId);
-    if (logChannel) {
-      logChannel
-        .send({ embeds: [baseEmbed().setDescription(`🎫 ${typeInfo.label} ticket #${number} opened by ${user.tag} — ${channel}`)] })
-        .catch(() => {});
-    }
+  if (creatingTickets.has(user.id)) {
+    return interaction.reply({ embeds: [error('Your ticket is already being created — hang tight.')], ephemeral: true });
   }
+  creatingTickets.add(user.id);
 
-  await interaction.editReply({ embeds: [baseEmbed().setDescription(`Your ticket has been created: ${channel}`)] });
+  try {
+    await interaction.deferReply({ ephemeral: true });
+
+    const number = nextTicketNumber(guild.id);
+    const channelName = `${typeInfo.slug}-${number.toString().padStart(4, '0')}`;
+
+    const channel = await guild.channels.create({
+      name: channelName,
+      type: ChannelType.GuildText,
+      parent: settings.ticketCategoryId,
+      topic: `Ticket owner: ${user.id} | Type: ${typeInfo.label}`,
+      permissionOverwrites: [
+        { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+        {
+          id: user.id,
+          allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory],
+        },
+        {
+          id: settings.supportRoleId,
+          allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory],
+        },
+        {
+          id: interaction.client.user.id,
+          allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ManageChannels],
+        },
+      ],
+    });
+
+    const ticket = createTicketRecord(channel.id, {
+      guildId: guild.id,
+      userId: user.id,
+      userTag: user.tag,
+      type: typeInfo.label,
+      typeKey,
+      number,
+      claimedBy: null,
+      priority: 'standard',
+      lastCalledAt: 0,
+    });
+
+    const panelMsg = await channel.send({
+      content: `${user} <@&${settings.supportRoleId}>`,
+      embeds: [buildTicketEmbed(ticket)],
+      components: [ticketControlRow(false)],
+    });
+
+    updateTicketRecord(channel.id, { messageId: panelMsg.id });
+
+    if (settings.logChannelId) {
+      const logChannel = guild.channels.cache.get(settings.logChannelId);
+      if (logChannel) {
+        logChannel
+          .send({ embeds: [baseEmbed().setDescription(`🎫 ${typeInfo.label} ticket #${number} opened by ${user.tag} — ${channel}`)] })
+          .catch(() => {});
+      }
+    }
+
+    await interaction.editReply({ embeds: [baseEmbed().setDescription(`Your ticket has been created: ${channel}`)] });
+  } finally {
+    creatingTickets.delete(user.id);
+  }
 }
 
 async function claimTicket(interaction) {
@@ -369,9 +487,34 @@ async function claimTicket(interaction) {
     return interaction.reply({ embeds: [error('This ticket has already been claimed.')], ephemeral: true });
   }
 
-  updateTicketRecord(interaction.channel.id, { claimedBy: interaction.user.id });
-  await interaction.message.edit({ components: [ticketControlRow(true)] });
+  const updated = updateTicketRecord(interaction.channel.id, { claimedBy: interaction.user.id });
+  await interaction.message.edit({ embeds: [buildTicketEmbed(updated)], components: [ticketControlRow(true)] });
+
+  const typeInfo = TICKET_TYPES[updated.typeKey] || { slug: 'ticket' };
+  const newName = `${typeInfo.slug}-${updated.number.toString().padStart(4, '0')}-${slugify(interaction.user.username)}`;
+  interaction.channel.setName(newName).catch(() => {});
+
   await interaction.reply({ embeds: [baseEmbed().setDescription(`🙋 ${interaction.user} claimed this ticket.`)] });
+}
+
+async function callStaff(interaction) {
+  const ticket = getTicket(interaction.channel.id);
+  if (!ticket) {
+    return interaction.reply({ embeds: [error('This is not a ticket channel.')], ephemeral: true });
+  }
+  const settings = getSettings(interaction.guild.id);
+  const now = Date.now();
+  if (ticket.lastCalledAt && now - ticket.lastCalledAt < TICKET_CALL_COOLDOWN_MS) {
+    return interaction.reply({
+      embeds: [error('Staff was already called recently. Please wait a moment before calling again.')],
+      ephemeral: true,
+    });
+  }
+  updateTicketRecord(interaction.channel.id, { lastCalledAt: now });
+  await interaction.reply({
+    content: settings.supportRoleId ? `<@&${settings.supportRoleId}>` : undefined,
+    embeds: [baseEmbed().setDescription(`🔔 ${interaction.user} is calling for staff!`)],
+  });
 }
 
 async function performTicketClose(channel, guild, closerUser, ticket) {
@@ -406,6 +549,32 @@ async function performTicketClose(channel, guild, closerUser, ticket) {
     }
   }
 
+  if (ticket.claimedBy) {
+    try {
+      const opener = await guild.members.fetch(ticket.userId).catch(() => null);
+      if (opener) {
+        const row = new ActionRowBuilder().addComponents(
+          [1, 2, 3, 4, 5].map((n) =>
+            new ButtonBuilder().setCustomId(`rate_${n}`).setLabel('⭐'.repeat(n)).setStyle(ButtonStyle.Secondary),
+          ),
+        );
+        const dm = await opener
+          .send({
+            embeds: [
+              baseEmbed().setDescription(
+                `Thanks for contacting **${guild.name}** support! How would you rate your experience on ticket #${ticket.number}?`,
+              ),
+            ],
+            components: [row],
+          })
+          .catch(() => null);
+        if (dm) addPendingRating(dm.id, { guildId: guild.id, staffId: ticket.claimedBy, ticketNumber: ticket.number });
+      }
+    } catch (err) {
+      console.error('Failed to send rating request:', err);
+    }
+  }
+
   setTimeout(() => {
     channel.delete().catch(() => {});
     deleteTicketRecord(channel.id);
@@ -426,6 +595,19 @@ async function closeTicketButton(interaction) {
   await performTicketClose(interaction.channel, interaction.guild, interaction.user, ticket);
 }
 
+async function handleRating(interaction) {
+  const value = parseInt(interaction.customId.split('_')[1], 10);
+  const pending = popPendingRating(interaction.message.id);
+  if (!pending) {
+    return interaction.reply({ embeds: [error('This rating has already been submitted or has expired.')], ephemeral: true });
+  }
+  addRatingResult(pending.staffId, value);
+  await interaction.update({
+    embeds: [baseEmbed().setDescription(`Thanks for the ${'⭐'.repeat(value)} rating!`)],
+    components: [],
+  });
+}
+
 // ---------- prefix commands ----------
 
 const commands = new Map();
@@ -433,6 +615,8 @@ function cmd(names, handler, meta = {}) {
   const list = Array.isArray(names) ? names : [names];
   for (const name of list) commands.set(name, { handler, ...meta });
 }
+
+// -- utility --
 
 cmd('ping', async (message) => {
   const sent = await message.reply({ embeds: [baseEmbed().setDescription('Pinging...')] });
@@ -443,14 +627,19 @@ cmd('ping', async (message) => {
 }, { category: 'Utility', description: 'Check the bot\'s latency.' });
 
 cmd('help', async (message) => {
-  const embed = baseEmbed().setTitle('📖 Donut Lava — Commands').setDescription(`Prefix: \`${PREFIX}\``);
+  const embed = baseEmbed().setTitle('📖 Donut Lava — Commands').setDescription(`Prefix: \`${PREFIX}\` • ${commands.size} commands`);
   const grouped = {};
   for (const [name, def] of commands) {
     const cat = def.category || 'Misc';
     grouped[cat] = grouped[cat] || [];
     grouped[cat].push(`\`${PREFIX}${name}\` — ${def.description || 'No description'}`);
   }
-  for (const [cat, list] of Object.entries(grouped)) embed.addFields({ name: cat, value: list.join('\n') });
+  for (const [cat, list] of Object.entries(grouped)) {
+    const chunks = chunkLines(list, 1000);
+    chunks.forEach((chunk, i) => {
+      embed.addFields({ name: chunks.length > 1 ? `${cat} (${i + 1}/${chunks.length})` : cat, value: chunk });
+    });
+  }
   return message.reply({ embeds: [embed] });
 }, { category: 'Utility', description: 'List all commands.' });
 
@@ -512,6 +701,96 @@ cmd('leaderboard', async (message) => {
   return message.reply({ embeds: [baseEmbed().setTitle('🏆 XP Leaderboard').setDescription(description)] });
 }, { category: 'Utility', description: 'Show the server XP leaderboard.' });
 
+cmd('afk', async (message, args) => {
+  const key = `${message.guild.id}_${message.author.id}`;
+  const reason = args.join(' ') || 'AFK';
+  afkUsers.set(key, { reason, since: Date.now() });
+  return message.reply({ embeds: [success(`You are now AFK: ${reason}`)] });
+}, { category: 'Utility', description: 'Set yourself as AFK. Usage: `,afk [reason]`' });
+
+cmd('snipe', async (message) => {
+  const sniped = snipes.get(message.channel.id);
+  if (!sniped) return message.reply({ embeds: [info('Nothing to snipe here.')] });
+  const embed = baseEmbed()
+    .setDescription(sniped.content)
+    .setAuthor({ name: sniped.authorTag, iconURL: sniped.avatarURL || undefined })
+    .setFooter({ text: `Deleted ${formatDuration(Date.now() - sniped.timestamp)} ago` });
+  return message.reply({ embeds: [embed] });
+}, { category: 'Utility', description: 'Show the last deleted message in this channel.' });
+
+cmd('poll', async (message, args) => {
+  const raw = args.join(' ');
+  if (!raw) return message.reply({ embeds: [error('Usage: `,poll <question> | <option1> | <option2> ...`')] });
+  const parts = raw.split('|').map((s) => s.trim()).filter(Boolean);
+  const question = parts[0];
+  const options = parts.slice(1);
+  if (options.length === 0) {
+    const pollMsg = await message.channel.send({
+      embeds: [baseEmbed().setTitle('📊 Poll').setDescription(question).setFooter({ text: `Started by ${message.author.tag}` })],
+    });
+    await pollMsg.react('👍');
+    await pollMsg.react('👎');
+    return;
+  }
+  if (options.length > 10) return message.reply({ embeds: [error('Max 10 options.')] });
+  const NUMBER_EMOJIS = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
+  const description = options.map((opt, i) => `${NUMBER_EMOJIS[i]} ${opt}`).join('\n');
+  const pollMsg = await message.channel.send({
+    embeds: [baseEmbed().setTitle(`📊 ${question}`).setDescription(description).setFooter({ text: `Started by ${message.author.tag}` })],
+  });
+  for (let i = 0; i < options.length; i += 1) {
+    await pollMsg.react(NUMBER_EMOJIS[i]);
+  }
+}, { category: 'Utility', description: 'Start a poll. Usage: `,poll <question> | <option1> | <option2> ...` (no options = yes/no)' });
+
+cmd('suggest', async (message, args) => {
+  const text = args.join(' ');
+  if (!text) return message.reply({ embeds: [error('Usage: `,suggest <text>`')] });
+  const embed = baseEmbed().setTitle('💡 New Suggestion').setDescription(text).setFooter({ text: `Suggested by ${message.author.tag}` });
+  const sent = await message.channel.send({ embeds: [embed] });
+  await sent.react('👍');
+  await sent.react('👎');
+  await message.delete().catch(() => {});
+}, { category: 'Utility', description: 'Post a suggestion with vote reactions. Usage: `,suggest <text>`' });
+
+cmd(['remindme', 'remind'], async (message, args) => {
+  const ms = parseDuration(args[0]);
+  if (!ms) return message.reply({ embeds: [error('Usage: `,remindme <10m|1h|1d> <text>`')] });
+  if (ms > MAX_REMINDER_MS) return message.reply({ embeds: [error('Max reminder duration is 30 days.')] });
+  const text = args.slice(1).join(' ');
+  if (!text) return message.reply({ embeds: [error('Tell me what to remind you about. Usage: `,remindme 10m <text>`')] });
+  await message.reply({ embeds: [success(`Okay, I'll remind you in ${formatDuration(ms)}.`)] });
+  setTimeout(() => {
+    message.author.send({ embeds: [baseEmbed().setDescription(`⏰ Reminder: ${text}`)] }).catch(() => {
+      message.channel.send({ content: `${message.author}`, embeds: [baseEmbed().setDescription(`⏰ Reminder: ${text}`)] }).catch(() => {});
+    });
+  }, ms);
+}, { category: 'Utility', description: 'Set a reminder. Usage: `,remindme <10m|1h|1d> <text>`' });
+
+cmd('invite', async (message) => {
+  const link = `https://discord.com/api/oauth2/authorize?client_id=${client.user.id}&permissions=1099780067382&scope=bot`;
+  return message.reply({ embeds: [baseEmbed().setDescription(`[Click here to invite me to another server](${link})`)] });
+}, { category: 'Utility', description: 'Get the bot\'s invite link.' });
+
+cmd('uptime', async (message) => {
+  return message.reply({ embeds: [baseEmbed().setDescription(`⏱️ I've been online for **${formatDuration(process.uptime() * 1000)}**.`)] });
+}, { category: 'Utility', description: 'Show how long the bot has been running.' });
+
+cmd('botinfo', async (message) => {
+  const embed = baseEmbed()
+    .setTitle('🍩 Donut Lava')
+    .addFields(
+      { name: 'Servers', value: `${client.guilds.cache.size}`, inline: true },
+      { name: 'Ping', value: `${Math.round(client.ws.ping)}ms`, inline: true },
+      { name: 'Uptime', value: formatDuration(process.uptime() * 1000), inline: true },
+      { name: 'Memory', value: `${Math.round(process.memoryUsage().rss / 1024 / 1024)}MB`, inline: true },
+      { name: 'Commands', value: `${commands.size}`, inline: true },
+    );
+  return message.reply({ embeds: [embed] });
+}, { category: 'Utility', description: 'Show bot statistics.' });
+
+// -- fun --
+
 const EIGHTBALL_RESPONSES = [
   'It is certain.', 'Without a doubt.', 'Yes, definitely.', 'You may rely on it.',
   'As I see it, yes.', 'Most likely.', 'Outlook good.', 'Signs point to yes.',
@@ -531,12 +810,171 @@ cmd('coinflip', async (message) => {
   return message.reply({ embeds: [baseEmbed().setDescription(`🪙 The coin landed on **${result}**!`)] });
 }, { category: 'Fun', description: 'Flip a coin.' });
 
-cmd('dice', async (message, args) => {
+cmd(['dice', 'roll'], async (message, args) => {
   const sides = parseInt(args[0], 10) || 6;
   if (sides < 2 || sides > 1000) return message.reply({ embeds: [error('Sides must be between 2 and 1000.')] });
-  const roll = Math.floor(Math.random() * sides) + 1;
-  return message.reply({ embeds: [baseEmbed().setDescription(`🎲 You rolled a **${roll}** (out of ${sides}).`)] });
+  const rollResult = Math.floor(Math.random() * sides) + 1;
+  return message.reply({ embeds: [baseEmbed().setDescription(`🎲 You rolled a **${rollResult}** (out of ${sides}).`)] });
 }, { category: 'Fun', description: 'Roll a die. Usage: `,dice [sides]`' });
+
+cmd('rps', async (message, args) => {
+  const choices = ['rock', 'paper', 'scissors'];
+  const userChoice = (args[0] || '').toLowerCase();
+  if (!choices.includes(userChoice)) return message.reply({ embeds: [error('Usage: `,rps <rock|paper|scissors>`')] });
+  const botChoice = choices[Math.floor(Math.random() * 3)];
+  let result;
+  if (userChoice === botChoice) result = 'It\'s a tie!';
+  else if (
+    (userChoice === 'rock' && botChoice === 'scissors')
+    || (userChoice === 'paper' && botChoice === 'rock')
+    || (userChoice === 'scissors' && botChoice === 'paper')
+  ) result = 'You win! 🎉';
+  else result = 'I win! 🤖';
+  return message.reply({ embeds: [baseEmbed().setDescription(`You chose **${userChoice}**, I chose **${botChoice}**.\n${result}`)] });
+}, { category: 'Fun', description: 'Play rock-paper-scissors. Usage: `,rps <rock|paper|scissors>`' });
+
+cmd('slap', async (message) => {
+  const target = message.mentions.users.first();
+  if (!target) return message.reply({ embeds: [error('Usage: `,slap @user`')] });
+  return message.reply({ embeds: [baseEmbed().setDescription(`👋 ${message.author} slaps ${target} around a bit with a large trout!`)] });
+}, { category: 'Fun', description: 'Slap someone. Usage: `,slap @user`' });
+
+cmd('hug', async (message) => {
+  const target = message.mentions.users.first();
+  if (!target) return message.reply({ embeds: [error('Usage: `,hug @user`')] });
+  return message.reply({ embeds: [baseEmbed().setDescription(`🤗 ${message.author} hugs ${target}!`)] });
+}, { category: 'Fun', description: 'Hug someone. Usage: `,hug @user`' });
+
+cmd('pat', async (message) => {
+  const target = message.mentions.users.first();
+  if (!target) return message.reply({ embeds: [error('Usage: `,pat @user`')] });
+  return message.reply({ embeds: [baseEmbed().setDescription(`🖐️ ${message.author} pats ${target} on the head.`)] });
+}, { category: 'Fun', description: 'Pat someone. Usage: `,pat @user`' });
+
+cmd('ship', async (message) => {
+  const userA = message.mentions.users.first() || message.author;
+  const userB = message.mentions.users.at(1);
+  if (!userB) return message.reply({ embeds: [error('Usage: `,ship @user1 @user2`')] });
+  const seed = [...userA.id + userB.id].reduce((a, c) => a + c.charCodeAt(0), 0);
+  const percent = seed % 101;
+  return message.reply({ embeds: [baseEmbed().setTitle('💘 Ship Calculator').setDescription(`${userA} + ${userB} = **${percent}%** compatible`)] });
+}, { category: 'Fun', description: 'Ship two users together. Usage: `,ship @user1 @user2`' });
+
+cmd('rate', async (message, args) => {
+  const thing = args.join(' ');
+  if (!thing) return message.reply({ embeds: [error('Usage: `,rate <thing>`')] });
+  const seed = [...thing].reduce((a, c) => a + c.charCodeAt(0), 0);
+  const score = seed % 11;
+  return message.reply({ embeds: [baseEmbed().setDescription(`I'd rate "${thing}" a **${score}/10**.`)] });
+}, { category: 'Fun', description: 'Rate anything out of 10. Usage: `,rate <thing>`' });
+
+cmd('reverse', async (message, args) => {
+  const text = args.join(' ');
+  if (!text) return message.reply({ embeds: [error('Usage: `,reverse <text>`')] });
+  return message.reply({ embeds: [baseEmbed().setDescription([...text].reverse().join(''))] });
+}, { category: 'Fun', description: 'Reverse some text. Usage: `,reverse <text>`' });
+
+cmd('mock', async (message, args) => {
+  const text = args.join(' ');
+  if (!text) return message.reply({ embeds: [error('Usage: `,mock <text>`')] });
+  const mocked = [...text].map((c, i) => (i % 2 === 0 ? c.toLowerCase() : c.toUpperCase())).join('');
+  return message.reply({ embeds: [baseEmbed().setDescription(mocked)] });
+}, { category: 'Fun', description: 'MoCk SoMe TeXt. Usage: `,mock <text>`' });
+
+cmd('choose', async (message, args) => {
+  const options = args.join(' ').split('|').map((s) => s.trim()).filter(Boolean);
+  if (options.length < 2) return message.reply({ embeds: [error('Usage: `,choose option1 | option2 | option3`')] });
+  const pick = options[Math.floor(Math.random() * options.length)];
+  return message.reply({ embeds: [baseEmbed().setDescription(`I choose: **${pick}**`)] });
+}, { category: 'Fun', description: 'Pick between options. Usage: `,choose option1 | option2 | ...`' });
+
+const JOKES = [
+  'Why did the donut go to therapy? It had a hole in its heart.',
+  'What do you call a sad donut? A do-not.',
+  'Why don\'t donuts trust stairs? They\'re always up to something.',
+  'I told a joke about a donut. It was full of holes.',
+];
+cmd('joke', async (message) => {
+  return message.reply({ embeds: [baseEmbed().setDescription(JOKES[Math.floor(Math.random() * JOKES.length)])] });
+}, { category: 'Fun', description: 'Hear a joke.' });
+
+const FACTS = [
+  'The first donut hole was punched out in 1847 by a sea captain.',
+  'Americans eat about 10 billion donuts a year.',
+  'Honey never spoils.',
+  'Octopuses have three hearts.',
+];
+cmd('fact', async (message) => {
+  return message.reply({ embeds: [baseEmbed().setDescription(FACTS[Math.floor(Math.random() * FACTS.length)])] });
+}, { category: 'Fun', description: 'Hear a random fact.' });
+
+// -- economy --
+
+const WORK_JOBS = [
+  'You flipped donuts at the shop and',
+  'You delivered a lava-filled order across town and',
+  'You helped a customer pick the perfect glaze and',
+  'You cleaned the fryer at 3am and',
+  'You won a donut-eating contest and',
+];
+
+cmd(['balance', 'bal'], async (message, args) => {
+  const target = (await resolveUser(message, args[0])) || message.author;
+  const econ = getEconomy(message.guild.id, target.id);
+  return message.reply({ embeds: [baseEmbed().setDescription(`💰 ${target.tag} has **${econ.balance}** donut coins.`)] });
+}, { category: 'Economy', description: 'Check your (or another user\'s) balance. Usage: `,balance [@user]`' });
+
+cmd('daily', async (message) => {
+  const econ = getEconomy(message.guild.id, message.author.id);
+  const now = Date.now();
+  if (now - econ.lastDaily < DAILY_COOLDOWN_MS) {
+    return message.reply({ embeds: [error(`You already claimed your daily reward. Try again in ${formatDuration(DAILY_COOLDOWN_MS - (now - econ.lastDaily))}.`)] });
+  }
+  const amount = Math.floor(Math.random() * 201) + 150;
+  econ.balance += amount;
+  econ.lastDaily = now;
+  setEconomy(message.guild.id, message.author.id, econ);
+  return message.reply({ embeds: [success(`You claimed your daily reward of **${amount}** donut coins! 🍩`)] });
+}, { category: 'Economy', description: 'Claim your daily donut coins.' });
+
+cmd('work', async (message) => {
+  const econ = getEconomy(message.guild.id, message.author.id);
+  const now = Date.now();
+  if (now - econ.lastWork < WORK_COOLDOWN_MS) {
+    return message.reply({ embeds: [error(`You're still tired from your last shift. Try again in ${formatDuration(WORK_COOLDOWN_MS - (now - econ.lastWork))}.`)] });
+  }
+  const job = WORK_JOBS[Math.floor(Math.random() * WORK_JOBS.length)];
+  const amount = Math.floor(Math.random() * 151) + 50;
+  econ.balance += amount;
+  econ.lastWork = now;
+  setEconomy(message.guild.id, message.author.id, econ);
+  return message.reply({ embeds: [success(`${job} you earned **${amount}** donut coins! 🍩`)] });
+}, { category: 'Economy', description: 'Work a job for donut coins (1h cooldown).' });
+
+cmd('pay', async (message, args) => {
+  const target = await resolveUser(message, args[0]);
+  const amount = parseInt(args[1], 10);
+  if (!target || target.bot) return message.reply({ embeds: [error('Mention a user to pay. Usage: `,pay @user <amount>`')] });
+  if (target.id === message.author.id) return message.reply({ embeds: [error('You can\'t pay yourself.')] });
+  if (!amount || amount < 1) return message.reply({ embeds: [error('Provide a valid amount. Usage: `,pay @user <amount>`')] });
+  const senderEcon = getEconomy(message.guild.id, message.author.id);
+  if (senderEcon.balance < amount) return message.reply({ embeds: [error('You don\'t have enough donut coins.')] });
+  const receiverEcon = getEconomy(message.guild.id, target.id);
+  senderEcon.balance -= amount;
+  receiverEcon.balance += amount;
+  setEconomy(message.guild.id, message.author.id, senderEcon);
+  setEconomy(message.guild.id, target.id, receiverEcon);
+  return message.reply({ embeds: [success(`Sent **${amount}** donut coins to ${target}.`)] });
+}, { category: 'Economy', description: 'Pay another user. Usage: `,pay @user <amount>`' });
+
+cmd(['richest', 'baltop'], async (message) => {
+  const top = getRichest(message.guild.id, 10);
+  if (!top.length) return message.reply({ embeds: [info('No one has any donut coins yet.')] });
+  const description = top.map((e, i) => `**${i + 1}.** <@${e.userId}> — ${e.balance} 🍩`).join('\n');
+  return message.reply({ embeds: [baseEmbed().setTitle('🍩 Richest Members').setDescription(description)] });
+}, { category: 'Economy', description: 'Show the server\'s richest members.' });
+
+// -- moderation --
 
 cmd('ban', async (message, args) => {
   const target = await resolveUser(message, args[0]);
@@ -611,7 +1049,7 @@ cmd('warnings', async (message, args) => {
   return message.reply({ embeds: [embed] });
 }, { permission: PermissionFlagsBits.ModerateMembers, category: 'Moderation', description: 'View warnings for a member. Usage: `,warnings @user`' });
 
-cmd('clear', async (message, args) => {
+cmd(['clear', 'purge'], async (message, args) => {
   const amount = parseInt(args[0], 10);
   if (!amount || amount < 1 || amount > 100) {
     return message.reply({ embeds: [error('Provide a number between 1 and 100. Usage: `,clear 20 [@user]`')] });
@@ -627,6 +1065,66 @@ cmd('clear', async (message, args) => {
     return message.reply({ embeds: [error('Failed to delete messages (they may be older than 14 days).')] });
   }
 }, { permission: PermissionFlagsBits.ManageMessages, category: 'Moderation', description: 'Bulk delete messages. Usage: `,clear 20 [@user]`' });
+
+cmd('slowmode', async (message, args) => {
+  const seconds = parseInt(args[0], 10);
+  if (Number.isNaN(seconds) || seconds < 0 || seconds > 21600) {
+    return message.reply({ embeds: [error('Provide seconds between 0 and 21600. Usage: `,slowmode 10`')] });
+  }
+  await message.channel.setRateLimitPerUser(seconds);
+  return message.reply({ embeds: [success(seconds === 0 ? 'Slowmode disabled.' : `Slowmode set to ${seconds}s.`)] });
+}, { permission: PermissionFlagsBits.ManageChannels, category: 'Moderation', description: 'Set channel slowmode. Usage: `,slowmode <seconds>`' });
+
+cmd('lock', async (message) => {
+  await message.channel.permissionOverwrites.edit(message.guild.roles.everyone, { SendMessages: false });
+  return message.reply({ embeds: [success('🔒 Channel locked.')] });
+}, { permission: PermissionFlagsBits.ManageChannels, category: 'Moderation', description: 'Lock the current channel.' });
+
+cmd('unlock', async (message) => {
+  await message.channel.permissionOverwrites.edit(message.guild.roles.everyone, { SendMessages: null });
+  return message.reply({ embeds: [success('🔓 Channel unlocked.')] });
+}, { permission: PermissionFlagsBits.ManageChannels, category: 'Moderation', description: 'Unlock the current channel.' });
+
+cmd('nick', async (message, args) => {
+  const target = await resolveMember(message, args[0]);
+  if (!target) return message.reply({ embeds: [error('Mention a member. Usage: `,nick @user <newname>`')] });
+  const newNick = args.slice(1).join(' ') || null;
+  try {
+    await target.setNickname(newNick);
+  } catch {
+    return message.reply({ embeds: [error('I cannot change that member\'s nickname (role hierarchy or missing permissions).')] });
+  }
+  return message.reply({ embeds: [success(`Updated ${target.user.tag}'s nickname.`)] });
+}, { permission: PermissionFlagsBits.ManageNicknames, category: 'Moderation', description: 'Change a member\'s nickname. Usage: `,nick @user <newname>`' });
+
+cmd('softban', async (message, args) => {
+  const target = await resolveUser(message, args[0]);
+  if (!target) return message.reply({ embeds: [error('Mention a user. Usage: `,softban @user [reason]`')] });
+  const reason = args.slice(1).join(' ') || 'No reason provided';
+  const member = await message.guild.members.fetch(target.id).catch(() => null);
+  if (member && !member.bannable) return message.reply({ embeds: [error('I cannot softban this member.')] });
+  await message.guild.members.ban(target.id, { deleteMessageSeconds: 604800, reason: `Softban: ${reason} — by ${message.author.tag}` });
+  await message.guild.members.unban(target.id).catch(() => {});
+  return message.reply({ embeds: [success(`**${target.tag}** was softbanned (messages purged, not banned). Reason: ${reason}`)] });
+}, { permission: PermissionFlagsBits.BanMembers, category: 'Moderation', description: 'Ban+unban to purge a member\'s messages. Usage: `,softban @user [reason]`' });
+
+cmd('roleadd', async (message, args) => {
+  const target = await resolveMember(message, args[0]);
+  const role = message.mentions.roles.first() || resolveRole(message.guild, args[1]);
+  if (!target || !role) return message.reply({ embeds: [error('Usage: `,roleadd @user @role`')] });
+  await target.roles.add(role);
+  return message.reply({ embeds: [success(`Added ${role} to ${target.user.tag}.`)] });
+}, { permission: PermissionFlagsBits.ManageRoles, category: 'Moderation', description: 'Add a role to a member. Usage: `,roleadd @user @role`' });
+
+cmd('roleremove', async (message, args) => {
+  const target = await resolveMember(message, args[0]);
+  const role = message.mentions.roles.first() || resolveRole(message.guild, args[1]);
+  if (!target || !role) return message.reply({ embeds: [error('Usage: `,roleremove @user @role`')] });
+  await target.roles.remove(role);
+  return message.reply({ embeds: [success(`Removed ${role} from ${target.user.tag}.`)] });
+}, { permission: PermissionFlagsBits.ManageRoles, category: 'Moderation', description: 'Remove a role from a member. Usage: `,roleremove @user @role`' });
+
+// -- admin --
 
 cmd('setwelcome', async (message, args) => {
   const channel = message.mentions.channels.first() || resolveChannel(message.guild, args[0]);
@@ -655,6 +1153,22 @@ cmd('setautorole', async (message, args) => {
   setSetting(message.guild.id, 'autoRoleId', role.id);
   return message.reply({ embeds: [success(`New members will automatically receive ${role}.`)] });
 }, { permission: PermissionFlagsBits.ManageGuild, category: 'Admin', description: 'Set the auto-role for new members. Usage: `,setautorole @role`' });
+
+cmd('say', async (message, args) => {
+  const text = args.join(' ');
+  if (!text) return message.reply({ embeds: [error('Usage: `,say <text>`')] });
+  await message.delete().catch(() => {});
+  return message.channel.send({ content: text });
+}, { permission: PermissionFlagsBits.ManageMessages, category: 'Admin', description: 'Make the bot say something. Usage: `,say <text>`' });
+
+cmd('embed', async (message, args) => {
+  const text = args.join(' ');
+  if (!text) return message.reply({ embeds: [error('Usage: `,embed <text>`')] });
+  await message.delete().catch(() => {});
+  return message.channel.send({ embeds: [baseEmbed().setDescription(text)] });
+}, { permission: PermissionFlagsBits.ManageMessages, category: 'Admin', description: 'Make the bot post an embed. Usage: `,embed <text>`' });
+
+// -- tickets --
 
 cmd('ticketsetup', async (message, args) => {
   const sub = (args[0] || '').toLowerCase();
@@ -741,11 +1255,57 @@ cmd('ticketremove', async (message, args) => {
   return message.reply({ embeds: [success(`➖ Removed ${target} from the ticket.`)] });
 }, { category: 'Tickets', description: 'Remove a user from the current ticket. Usage: `,ticketremove @user`' });
 
+cmd('ticketpriority', async (message, args) => {
+  const ticket = getTicket(message.channel.id);
+  if (!ticket) return message.reply({ embeds: [error('This is not a ticket channel.')] });
+  if (!isStaff(message.member)) return message.reply({ embeds: [error('Only support staff can set priority.')] });
+  const level = (args[0] || '').toLowerCase();
+  if (!PRIORITY_INFO[level]) return message.reply({ embeds: [error('Usage: `,ticketpriority <low|standard|high>`')] });
+  const updated = updateTicketRecord(message.channel.id, { priority: level });
+  if (ticket.messageId) {
+    const panelMsg = await message.channel.messages.fetch(ticket.messageId).catch(() => null);
+    if (panelMsg) panelMsg.edit({ embeds: [buildTicketEmbed(updated)] }).catch(() => {});
+  }
+  return message.reply({ embeds: [success(`Priority set to ${PRIORITY_INFO[level].emoji} ${PRIORITY_INFO[level].label}.`)] });
+}, { category: 'Tickets', description: 'Set ticket priority. Usage: `,ticketpriority <low|standard|high>`' });
+
+cmd('ticketstats', async (message) => {
+  if (!isStaff(message.member)) return message.reply({ embeds: [error('Only support staff can view ticket stats.')] });
+  const all = loadJSON('tickets');
+  const guildTickets = Object.values(all).filter((t) => t.guildId === message.guild.id);
+  const openCount = guildTickets.filter((t) => t.status === 'open').length;
+  const closedCount = guildTickets.filter((t) => t.status === 'closed').length;
+  const byType = {};
+  for (const t of guildTickets) byType[t.type] = (byType[t.type] || 0) + 1;
+  const embed = baseEmbed()
+    .setTitle('🎫 Ticket Stats')
+    .addFields(
+      { name: 'Total', value: `${guildTickets.length}`, inline: true },
+      { name: 'Open', value: `${openCount}`, inline: true },
+      { name: 'Closed', value: `${closedCount}`, inline: true },
+      { name: 'By Type', value: Object.entries(byType).map(([k, v]) => `${k}: ${v}`).join('\n') || 'None' },
+    );
+  return message.reply({ embeds: [embed] });
+}, { category: 'Tickets', description: 'View ticket statistics for this server.' });
+
+cmd('staffrating', async (message, args) => {
+  const target = (await resolveUser(message, args[0])) || message.author;
+  const { count, average } = getStaffRating(target.id);
+  if (!count) return message.reply({ embeds: [info(`${target.tag} has no ratings yet.`)] });
+  return message.reply({
+    embeds: [
+      baseEmbed()
+        .setTitle(`${target.tag}'s Support Rating`)
+        .setDescription(`${'⭐'.repeat(Math.round(average))} ${average.toFixed(1)} / 5 (${count} rating${count === 1 ? '' : 's'})`),
+    ],
+  });
+}, { category: 'Tickets', description: 'View a staff member\'s support rating. Usage: `,staffrating [@user]`' });
+
 // ---------- events ----------
 
 client.once('ready', () => {
   console.log(`✅ Logged in as ${client.user.tag}`);
-  client.user.setActivity(`${PREFIX}help`, { type: ActivityType.Watching });
+  client.user.setPresence({ status: 'dnd', activities: [{ name: `${PREFIX}help`, type: ActivityType.Watching }] });
 });
 
 client.on('interactionCreate', async (interaction) => {
@@ -754,6 +1314,8 @@ client.on('interactionCreate', async (interaction) => {
     if (interaction.customId in TICKET_TYPES) return await createTicket(interaction, interaction.customId);
     if (interaction.customId === 'ticket_claim') return await claimTicket(interaction);
     if (interaction.customId === 'ticket_close') return await closeTicketButton(interaction);
+    if (interaction.customId === 'ticket_call') return await callStaff(interaction);
+    if (interaction.customId.startsWith('rate_')) return await handleRating(interaction);
   } catch (err) {
     console.error('Error handling button interaction:', err);
     const payload = { embeds: [error('Something went wrong.')], ephemeral: true };
@@ -776,10 +1338,26 @@ function handleLeveling(message) {
   }
 }
 
+function handleAfk(message) {
+  const key = `${message.guild.id}_${message.author.id}`;
+  if (afkUsers.has(key)) {
+    afkUsers.delete(key);
+    message.reply({ embeds: [info(`Welcome back, ${message.author}! I removed your AFK status.`)] }).catch(() => {});
+  }
+  for (const [, user] of message.mentions.users) {
+    const mentionKey = `${message.guild.id}_${user.id}`;
+    const afk = afkUsers.get(mentionKey);
+    if (afk) {
+      message.reply({ embeds: [info(`${user.username} is AFK: ${afk.reason}`)] }).catch(() => {});
+    }
+  }
+}
+
 client.on('messageCreate', async (message) => {
   if (message.author.bot || !message.guild) return;
 
   handleLeveling(message);
+  handleAfk(message);
 
   if (!message.content.startsWith(PREFIX)) return;
   const args = message.content.slice(PREFIX.length).trim().split(/\s+/);
@@ -836,6 +1414,14 @@ client.on('guildMemberRemove', async (member) => {
 
 client.on('messageDelete', async (message) => {
   if (!message.guild || message.author?.bot) return;
+
+  snipes.set(message.channel.id, {
+    content: message.content || '[no content/embed]',
+    authorTag: message.author ? message.author.tag : 'Unknown',
+    avatarURL: message.author?.displayAvatarURL ? message.author.displayAvatarURL() : null,
+    timestamp: Date.now(),
+  });
+
   const settings = getSettings(message.guild.id);
   if (!settings.logChannelId) return;
   const logChannel = message.guild.channels.cache.get(settings.logChannelId);
