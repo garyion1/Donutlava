@@ -2,12 +2,12 @@
 
 A Discord bot built with [discord.js](https://discord.js.org/) v14, using classic **prefix commands**
 (default prefix `,`) — no slash-command registration needed. Includes a button-driven ticket system with
-**Buy / Sell / Support** options, moderation, an economy system, welcome/leave messages, auto-role, a
-leveling system, and a big batch of utility/fun commands. The bot's status shows as **Do Not Disturb**.
-Run `,help` in Discord any time for the full, live, ~65-command list.
+**Buy / Sell / Support** options, moderation, welcome/leave messages, auto-role, a leveling system, and a
+big batch of utility/fun commands. The bot's status shows as **Do Not Disturb**. Run `,help` in Discord any
+time for the full, live, ~57-command list.
 
-Everything lives in a single `index.js`. Settings and ticket/warning/XP/economy data persist in local JSON
-files under `data/` (created automatically, git-ignored).
+Everything lives in a single `index.js`. Settings and ticket/warning/XP data persist in local JSON files
+under `data/` (created automatically, git-ignored).
 
 ## Features
 
@@ -15,7 +15,6 @@ files under `data/` (created automatically, git-ignored).
   color-coded channel for that user (them + the support role + the bot), with **Claim** (renames the
   channel to include the claimer), **Close** (auto-transcript + log), and **Call Staff** (rate-limited
   re-ping) buttons, `,ticketpriority`, `,ticketstats`, a post-close 1–5 star rating DM, and `,staffrating`.
-- **Economy** — `,balance`, `,daily`, `,work`, `,pay`, `,richest`.
 - **Moderation** — `,ban`, `,kick`, `,timeout`, `,unban`, `,warn`, `,warnings`, `,clear`, `,slowmode`,
   `,lock`/`,unlock`, `,nick`, `,softban`, `,roleadd`/`,roleremove`.
 - **Welcome/leave messages** and **auto-role** on join.

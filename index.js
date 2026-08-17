@@ -20,8 +20,6 @@ const PREFIX = process.env.PREFIX || ',';
 const COLOR = 0xff7a00;
 const MAX_TIMEOUT = 28 * 24 * 60 * 60 * 1000;
 const LEVEL_COOLDOWN_MS = 60000;
-const DAILY_COOLDOWN_MS = 86400000;
-const WORK_COOLDOWN_MS = 3600000;
 const TICKET_CALL_COOLDOWN_MS = 60000;
 const MAX_REMINDER_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -160,27 +158,6 @@ function addXp(current, gained) {
     leveledUp = true;
   }
   return { xp, level, leveledUp };
-}
-
-function getEconomy(guildId, userId) {
-  const all = loadJSON('economy');
-  return (all[guildId] && all[guildId][userId]) || { balance: 0, lastDaily: 0, lastWork: 0 };
-}
-
-function setEconomy(guildId, userId, data) {
-  const all = loadJSON('economy');
-  all[guildId] = all[guildId] || {};
-  all[guildId][userId] = data;
-  saveJSON('economy', all);
-}
-
-function getRichest(guildId, limit = 10) {
-  const all = loadJSON('economy');
-  const guildData = all[guildId] || {};
-  return Object.entries(guildData)
-    .map(([userId, data]) => ({ userId, ...data }))
-    .sort((a, b) => b.balance - a.balance)
-    .slice(0, limit);
 }
 
 function addPendingRating(messageId, data) {
@@ -907,72 +884,6 @@ const FACTS = [
 cmd('fact', async (message) => {
   return message.reply({ embeds: [baseEmbed().setDescription(FACTS[Math.floor(Math.random() * FACTS.length)])] });
 }, { category: 'Fun', description: 'Hear a random fact.' });
-
-// -- economy --
-
-const WORK_JOBS = [
-  'You flipped donuts at the shop and',
-  'You delivered a lava-filled order across town and',
-  'You helped a customer pick the perfect glaze and',
-  'You cleaned the fryer at 3am and',
-  'You won a donut-eating contest and',
-];
-
-cmd(['balance', 'bal'], async (message, args) => {
-  const target = (await resolveUser(message, args[0])) || message.author;
-  const econ = getEconomy(message.guild.id, target.id);
-  return message.reply({ embeds: [baseEmbed().setDescription(`💰 ${target.tag} has **${econ.balance}** donut coins.`)] });
-}, { category: 'Economy', description: 'Check your (or another user\'s) balance. Usage: `,balance [@user]`' });
-
-cmd('daily', async (message) => {
-  const econ = getEconomy(message.guild.id, message.author.id);
-  const now = Date.now();
-  if (now - econ.lastDaily < DAILY_COOLDOWN_MS) {
-    return message.reply({ embeds: [error(`You already claimed your daily reward. Try again in ${formatDuration(DAILY_COOLDOWN_MS - (now - econ.lastDaily))}.`)] });
-  }
-  const amount = Math.floor(Math.random() * 201) + 150;
-  econ.balance += amount;
-  econ.lastDaily = now;
-  setEconomy(message.guild.id, message.author.id, econ);
-  return message.reply({ embeds: [success(`You claimed your daily reward of **${amount}** donut coins! 🍩`)] });
-}, { category: 'Economy', description: 'Claim your daily donut coins.' });
-
-cmd('work', async (message) => {
-  const econ = getEconomy(message.guild.id, message.author.id);
-  const now = Date.now();
-  if (now - econ.lastWork < WORK_COOLDOWN_MS) {
-    return message.reply({ embeds: [error(`You're still tired from your last shift. Try again in ${formatDuration(WORK_COOLDOWN_MS - (now - econ.lastWork))}.`)] });
-  }
-  const job = WORK_JOBS[Math.floor(Math.random() * WORK_JOBS.length)];
-  const amount = Math.floor(Math.random() * 151) + 50;
-  econ.balance += amount;
-  econ.lastWork = now;
-  setEconomy(message.guild.id, message.author.id, econ);
-  return message.reply({ embeds: [success(`${job} you earned **${amount}** donut coins! 🍩`)] });
-}, { category: 'Economy', description: 'Work a job for donut coins (1h cooldown).' });
-
-cmd('pay', async (message, args) => {
-  const target = await resolveUser(message, args[0]);
-  const amount = parseInt(args[1], 10);
-  if (!target || target.bot) return message.reply({ embeds: [error('Mention a user to pay. Usage: `,pay @user <amount>`')] });
-  if (target.id === message.author.id) return message.reply({ embeds: [error('You can\'t pay yourself.')] });
-  if (!amount || amount < 1) return message.reply({ embeds: [error('Provide a valid amount. Usage: `,pay @user <amount>`')] });
-  const senderEcon = getEconomy(message.guild.id, message.author.id);
-  if (senderEcon.balance < amount) return message.reply({ embeds: [error('You don\'t have enough donut coins.')] });
-  const receiverEcon = getEconomy(message.guild.id, target.id);
-  senderEcon.balance -= amount;
-  receiverEcon.balance += amount;
-  setEconomy(message.guild.id, message.author.id, senderEcon);
-  setEconomy(message.guild.id, target.id, receiverEcon);
-  return message.reply({ embeds: [success(`Sent **${amount}** donut coins to ${target}.`)] });
-}, { category: 'Economy', description: 'Pay another user. Usage: `,pay @user <amount>`' });
-
-cmd(['richest', 'baltop'], async (message) => {
-  const top = getRichest(message.guild.id, 10);
-  if (!top.length) return message.reply({ embeds: [info('No one has any donut coins yet.')] });
-  const description = top.map((e, i) => `**${i + 1}.** <@${e.userId}> — ${e.balance} 🍩`).join('\n');
-  return message.reply({ embeds: [baseEmbed().setTitle('🍩 Richest Members').setDescription(description)] });
-}, { category: 'Economy', description: 'Show the server\'s richest members.' });
 
 // -- moderation --
 
