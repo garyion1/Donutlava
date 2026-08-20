@@ -70,7 +70,19 @@ No command deployment step is needed — prefix commands work as soon as the bot
 
 ## 4. Set up the ticket system
 
-In your server, as an admin (**Manage Server** permission):
+**Fastest way** — one command, no IDs to copy. In the channel where you want the panel, as an admin
+(**Manage Server** permission):
+
+```
+,quicksetup
+```
+
+This creates a `🎫 Tickets` category and a `Ticket Support` role if you don't already have them (or pass an
+existing role: `,quicksetup @role`), saves them as this server's ticket settings, and immediately posts the
+Buy/Sell/Support panel in the current channel. If you used a newly-created support role, remember to assign
+it to your staff afterward.
+
+**Manual way** — if you want to reuse specific existing channels/roles instead:
 
 ```
 ,ticketsetup category <categoryId>        # category new ticket channels are created under
@@ -87,6 +99,23 @@ Users click **Buy**, **Sell**, or **Support** to get a private channel with them
 bot. Staff can **Claim** it or **Close** it (saves a transcript, then deletes the channel after a few
 seconds). Anyone can also use `,ticketclose`, `,ticketadd @user`, and `,ticketremove @user` from inside a
 ticket channel.
+
+If a ticket button ever fails with "couldn't create your ticket channel" or "category no longer exists,"
+the category or role saved in settings was deleted or the bot's role lost **Manage Channels** in that
+category — just re-run `,quicksetup` (or `,ticketsetup category/role`) to fix it.
+
+## Custom commands
+
+Server admins can add their own simple text-reply commands without touching code:
+
+```
+,addcommand faq Check #rules before asking — most questions are answered there!
+,removecommand faq
+,customcommands
+```
+
+Once added, anyone can trigger it with `,faq` (or whatever name you picked) and the bot replies with the
+text you set. Names that collide with a built-in command are rejected.
 
 ## Other setup commands
 

@@ -193,6 +193,24 @@ function getStaffRating(staffId) {
   return { count: list.length, average };
 }
 
+function getCustomCommands(guildId) {
+  const all = loadJSON('customcommands');
+  return all[guildId] || {};
+}
+
+function setCustomCommand(guildId, name, response) {
+  const all = loadJSON('customcommands');
+  all[guildId] = all[guildId] || {};
+  all[guildId][name] = response;
+  saveJSON('customcommands', all);
+}
+
+function deleteCustomCommand(guildId, name) {
+  const all = loadJSON('customcommands');
+  if (all[guildId]) delete all[guildId][name];
+  saveJSON('customcommands', all);
+}
+
 // ---------- embeds ----------
 
 function baseEmbed() {
@@ -392,30 +410,59 @@ async function createTicket(interaction, typeKey) {
   try {
     await interaction.deferReply({ ephemeral: true });
 
+    const category = guild.channels.cache.get(settings.ticketCategoryId);
+    if (!category || category.type !== ChannelType.GuildCategory) {
+      return interaction.editReply({
+        embeds: [
+          error(
+            'The configured ticket category no longer exists. Ask an admin to run `,quicksetup` or `,ticketsetup category <categoryId>` again.',
+          ),
+        ],
+      });
+    }
+    const supportRole = guild.roles.cache.get(settings.supportRoleId);
+    if (!supportRole) {
+      return interaction.editReply({
+        embeds: [error('The configured support role no longer exists. Ask an admin to run `,ticketsetup role @role` again.')],
+      });
+    }
+
     const number = nextTicketNumber(guild.id);
     const channelName = `${typeInfo.slug}-${number.toString().padStart(4, '0')}`;
 
-    const channel = await guild.channels.create({
-      name: channelName,
-      type: ChannelType.GuildText,
-      parent: settings.ticketCategoryId,
-      topic: `Ticket owner: ${user.id} | Type: ${typeInfo.label}`,
-      permissionOverwrites: [
-        { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
-        {
-          id: user.id,
-          allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory],
-        },
-        {
-          id: settings.supportRoleId,
-          allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory],
-        },
-        {
-          id: interaction.client.user.id,
-          allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ManageChannels],
-        },
-      ],
-    });
+    let channel;
+    try {
+      channel = await guild.channels.create({
+        name: channelName,
+        type: ChannelType.GuildText,
+        parent: settings.ticketCategoryId,
+        topic: `Ticket owner: ${user.id} | Type: ${typeInfo.label}`,
+        permissionOverwrites: [
+          { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+          {
+            id: user.id,
+            allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory],
+          },
+          {
+            id: settings.supportRoleId,
+            allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory],
+          },
+          {
+            id: interaction.client.user.id,
+            allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ManageChannels],
+          },
+        ],
+      });
+    } catch (err) {
+      console.error('Failed to create ticket channel:', err);
+      return interaction.editReply({
+        embeds: [
+          error(
+            'I couldn\'t create your ticket channel — I likely don\'t have **Manage Channels** permission in the ticket category. Ask an admin to check my role\'s permissions there.',
+          ),
+        ],
+      });
+    }
 
     const ticket = createTicketRecord(channel.id, {
       guildId: guild.id,
@@ -1079,6 +1126,94 @@ cmd('embed', async (message, args) => {
   return message.channel.send({ embeds: [baseEmbed().setDescription(text)] });
 }, { permission: PermissionFlagsBits.ManageMessages, category: 'Admin', description: 'Make the bot post an embed. Usage: `,embed <text>`' });
 
+cmd('addcommand', async (message, args) => {
+  const name = (args[0] || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const response = args.slice(1).join(' ');
+  if (!name || !response) return message.reply({ embeds: [error('Usage: `,addcommand <name> <response text>`')] });
+  if (commands.has(name)) return message.reply({ embeds: [error(`\`${PREFIX}${name}\` is already a built-in command — pick a different name.`)] });
+  setCustomCommand(message.guild.id, name, response);
+  return message.reply({ embeds: [success(`Custom command \`${PREFIX}${name}\` created.`)] });
+}, { permission: PermissionFlagsBits.ManageGuild, category: 'Admin', description: 'Create a custom command. Usage: `,addcommand <name> <response text>`' });
+
+cmd('removecommand', async (message, args) => {
+  const name = (args[0] || '').toLowerCase();
+  const existing = getCustomCommands(message.guild.id);
+  if (!existing[name]) return message.reply({ embeds: [error('No custom command with that name.')] });
+  deleteCustomCommand(message.guild.id, name);
+  return message.reply({ embeds: [success(`Custom command \`${PREFIX}${name}\` removed.`)] });
+}, { permission: PermissionFlagsBits.ManageGuild, category: 'Admin', description: 'Remove a custom command. Usage: `,removecommand <name>`' });
+
+cmd('customcommands', async (message) => {
+  const existing = getCustomCommands(message.guild.id);
+  const names = Object.keys(existing);
+  if (!names.length) return message.reply({ embeds: [info('No custom commands set up yet. Create one with `,addcommand <name> <response>`.')] });
+  return message.reply({ embeds: [baseEmbed().setTitle('Custom Commands').setDescription(names.map((n) => `\`${PREFIX}${n}\``).join(', '))] });
+}, { category: 'Utility', description: 'List this server\'s custom commands.' });
+
+cmd('quicksetup', async (message, args) => {
+  let role = message.mentions.roles.first() || resolveRole(message.guild, args[0]);
+  const created = { role: false, category: false };
+
+  if (!role) {
+    role = await message.guild.roles
+      .create({ name: 'Ticket Support', color: COLOR, reason: `Auto-created by ${message.author.tag} via ,quicksetup` })
+      .catch(() => null);
+    if (!role) {
+      return message.reply({
+        embeds: [error('I couldn\'t create a support role — check my **Manage Roles** permission, or mention an existing role: `,quicksetup @role`.')],
+      });
+    }
+    created.role = true;
+  }
+
+  let category = message.guild.channels.cache.find((c) => c.type === ChannelType.GuildCategory && c.name === '🎫 Tickets');
+  if (!category) {
+    category = await message.guild.channels
+      .create({
+        name: '🎫 Tickets',
+        type: ChannelType.GuildCategory,
+        permissionOverwrites: [
+          { id: message.guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+          { id: role.id, allow: [PermissionFlagsBits.ViewChannel] },
+          { id: message.client.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageChannels] },
+        ],
+      })
+      .catch(() => null);
+    if (!category) {
+      return message.reply({ embeds: [error('I couldn\'t create a ticket category — check my **Manage Channels** permission.')] });
+    }
+    created.category = true;
+  }
+
+  setSetting(message.guild.id, 'ticketCategoryId', category.id);
+  setSetting(message.guild.id, 'supportRoleId', role.id);
+  const settings = getSettings(message.guild.id);
+  if (!settings.logChannelId) setSetting(message.guild.id, 'logChannelId', message.channel.id);
+
+  await message.reply({
+    embeds: [
+      baseEmbed()
+        .setTitle('🎫 Ticket System Ready')
+        .setDescription(
+          [
+            `Category: ${category}${created.category ? ' (created)' : ''}`,
+            `Support role: ${role}${created.role ? ' (created — assign it to your staff!)' : ''}`,
+            `Logs: ${message.channel}`,
+            '',
+            'Posting the panel below...',
+          ].join('\n'),
+        ),
+    ],
+  });
+
+  const panelEmbed = baseEmbed()
+    .setTitle('🎫 Support Tickets')
+    .setDescription(
+      'Choose an option below to open a private ticket with our team.\n\n🛒 **Buy** — purchase something\n💰 **Sell** — sell something\n🛠️ **Support** — general help',
+    );
+  await message.channel.send({ embeds: [panelEmbed], components: [ticketPanelRow()] });
+}, { permission: PermissionFlagsBits.ManageGuild, category: 'Admin', description: 'One-command ticket setup — creates a category/role if needed and posts the panel. Usage: `,quicksetup [@role]`' });
+
 // -- tickets --
 
 cmd('ticketsetup', async (message, args) => {
@@ -1275,7 +1410,11 @@ client.on('messageCreate', async (message) => {
   const commandName = args.shift()?.toLowerCase();
   if (!commandName) return;
   const command = commands.get(commandName);
-  if (!command) return;
+  if (!command) {
+    const customResponse = getCustomCommands(message.guild.id)[commandName];
+    if (customResponse) message.channel.send({ embeds: [baseEmbed().setDescription(customResponse)] }).catch(() => {});
+    return;
+  }
 
   if (command.permission && !message.member.permissions.has(command.permission)) {
     return message.reply({ embeds: [error('You do not have permission to use this command.')] }).catch(() => {});
